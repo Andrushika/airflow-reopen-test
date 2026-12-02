@@ -1,7 +1,7 @@
 # Mirrors the topology of apache/airflow fork-ci-monitor.yml with PR B:
 #   Probe Tests run created -> workflow_run requested -> short job dispatches this workflow
 #   -> dispatched run installs Breeze (apache's own action, apache/airflow at a pinned commit)
-#   -> posts `probe/event`. The */5 cron posts `probe/cron` the same way.
+#   -> posts `probe/event`. The */5 cron posts `probe/cron` the same way (one job, same setup).
 name: "Probe monitor"
 run-name: >-
   ${{ github.event_name == 'workflow_run' && format('event for tests run {0}', github.event.workflow_run.id)
