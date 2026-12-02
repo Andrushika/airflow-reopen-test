@@ -95,7 +95,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          breeze --version
+          command -v breeze
           if [[ "${EVENT}" == "workflow_dispatch" ]]; then
             context=probe/event
             shas="$(gh api "repos/${REPO}/pulls/${PULL_REQUEST}" --jq .head.sha)"
