@@ -1,0 +1,12 @@
+# Stands in for apache/airflow `Tests (AMD)`: the run whose creation fires `workflow_run: requested`.
+name: "Probe Tests"
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions: {}
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: sleep 60

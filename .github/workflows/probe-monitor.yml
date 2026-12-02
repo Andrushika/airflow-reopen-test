@@ -1,0 +1,123 @@
+# Mirrors the topology of apache/airflow fork-ci-monitor.yml with PR B:
+#   Probe Tests run created -> workflow_run requested -> short job dispatches this workflow
+#   -> dispatched run installs Breeze (apache's own action, apache/airflow at a pinned commit)
+#   -> posts `probe/event`. The */5 cron posts `probe/cron` the same way.
+name: "Probe monitor"
+run-name: >-
+  ${{ github.event_name == 'workflow_run' && format('event for tests run {0}', github.event.workflow_run.id)
+  || github.event_name == 'workflow_dispatch' && format('dispatch pr={0} from={1}', inputs.pull-request, inputs.trigger-run)
+  || 'cron' }}
+on:  # yamllint disable-line rule:truthy
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      pull-request:
+        description: "Pull request to post the status on"
+        type: string
+        default: ""
+      trigger-run:
+        description: "Tracing only: the run that dispatched this one"
+        type: string
+        default: ""
+  workflow_run:
+    workflows: ["Probe Tests"]
+    types: [requested]
+permissions: {}
+concurrency:
+  group: probe-monitor${{ github.event_name == 'workflow_run' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  start-for-pull-requests:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: "Checkout a file, as PR B checks out the gate"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: |
+            probe/README.md
+          sparse-checkout-cone-mode: false
+      - name: "Dispatch a run for the pull request"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          pulls="$(gh api -X GET "repos/${REPO}/pulls" -f state=open -f per_page=100 \
+            -f head="${HEAD_REPOSITORY%%/*}:${HEAD_BRANCH}" \
+            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\") | .number")"
+          echo "pull requests: ${pulls}"
+          for number in ${pulls}; do
+            gh api -X POST "repos/${REPO}/actions/workflows/probe-monitor.yml/dispatches" \
+              -f ref=main -f "inputs[pull-request]=${number}" -f "inputs[trigger-run]=${GITHUB_RUN_ID}"
+          done
+
+  reconcile:
+    if: github.event_name != 'workflow_run'
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: "Note the job start"
+        run: echo "JOB_START=$(date +%s)" >> "${GITHUB_ENV}"
+      - name: "Checkout apache/airflow, as the reconcile job checks out main"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: apache/airflow
+          ref: 2b8e175e87562a35fede9924651a0b3d7a32449d
+          persist-credentials: false
+      - name: "Install Breeze"
+        uses: ./.github/actions/breeze
+      - name: "Post the status"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PULL_REQUEST: ${{ inputs.pull-request }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          breeze --version
+          if [[ "${EVENT}" == "workflow_dispatch" ]]; then
+            context=probe/event
+            shas="$(gh api "repos/${REPO}/pulls/${PULL_REQUEST}" --jq .head.sha)"
+          else
+            context=probe/cron
+            shas="$(gh api -X GET "repos/${REPO}/pulls" -f state=open -f per_page=100 \
+              --jq '.[] | select(.head.ref | startswith("probe-")) | .head.sha')"
+          fi
+          for sha in ${shas}; do
+            if [[ "${context}" == probe/cron ]] && gh api "repos/${REPO}/commits/${sha}/statuses" --paginate \
+                --jq '.[].context' | grep -qx probe/cron; then
+              echo "${sha} already has ${context}"
+              continue
+            fi
+            gh api -X POST "repos/${REPO}/statuses/${sha}" -f state=success -f context="${context}" \
+              -f target_url="${RUN_URL}" -f description="run ${GITHUB_RUN_ID}" --jq '"\(.context) \(.created_at)"'
+          done
+      # apache's scheduled Reconcile job lasts p50 110 s (450 runs, evidence-b). Holding the
+      # concurrency group as long keeps the chance that a dispatched run queues behind it realistic.
+      - name: "Hold the group as long as an apache scheduled run"
+        if: github.event_name == 'schedule'
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START ))
+          echo "elapsed ${elapsed}s"
+          if (( elapsed < 110 )); then sleep $(( 110 - elapsed )); fi
