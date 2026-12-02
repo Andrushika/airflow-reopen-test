@@ -9,7 +9,7 @@ run-name: >-
   || 'cron' }}
 on:  # yamllint disable-line rule:truthy
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: "*/5 * * * *"
   workflow_dispatch:
     inputs:
       pull-request:
