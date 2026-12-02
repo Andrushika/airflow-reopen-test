@@ -1,0 +1,11 @@
+# Control: does a bare */5 schedule fire in this repository? Disabled when the probe ends.
+name: "Probe cron check"
+on:  # yamllint disable-line rule:truthy
+  schedule:
+    - cron: "*/5 * * * *"
+permissions: {}
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - run: date -u
